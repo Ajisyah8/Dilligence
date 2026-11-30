@@ -18,6 +18,10 @@ _logger = logging.getLogger(__name__)
 
 SYNC_CONTEXT = 'diligence_website_syncing'
 WEBSITE_IDS = (1, 2)
+CAMBRIDGE_SCHEDULE_VIEW_KEYS = {
+    'diligence_learning.diligence_cambridge_exam_schedule_view',
+    'diligence_learning.diligence_cambridge_modern_design',
+}
 
 # Global layout components are not website.page records and Odoo can assign
 # different keys to their website-specific copies.  Keep the mapping by XML
@@ -54,6 +58,11 @@ def _other_website(record):
     if not website or website.id not in WEBSITE_IDS:
         return record.env['website'].browse()
     return record.env['website'].browse(3 - website.id)
+
+
+def _is_cambridge_schedule_view(view):
+    """Cambridge schedule content is maintained independently per website."""
+    return bool(view and view.key in CAMBRIDGE_SCHEDULE_VIEW_KEYS)
 
 
 def _safe_values(record, vals, excluded=()):
@@ -100,6 +109,12 @@ def _sync_view_translations(source_view, target_view, rewrite=None):
     """
     source_view.ensure_one()
     target_view.ensure_one()
+    # The schedule pages have intentional, website-specific edits (including
+    # uploaded schedule artwork). Mirroring them can silently replace a saved
+    # Website Builder layout, especially when translated XML has different
+    # structures. Keep both copies untouched by cross-site content sync.
+    if _is_cambridge_schedule_view(source_view) or _is_cambridge_schedule_view(target_view):
+        return False
     target_lang = (
         target_view.website_id.default_lang_id.code
         if target_view.website_id and target_view.website_id.default_lang_id
@@ -122,23 +137,6 @@ def _sync_view_translations(source_view, target_view, rewrite=None):
             source_arch = rewrite(source_arch)
         source_terms = _xml_translation_terms(source_arch)
         if len(source_terms) != len(target_terms):
-            # The Cambridge schedule has two website-specific sibling views
-            # with the same key and parent, but one was edited into a shorter
-            # layout. It is a single shared page, so reconcile its target
-            # structure from the saved source before applying locale strings.
-            if (
-                source_view.key == 'diligence_learning.diligence_cambridge_modern_design'
-                and target_view.key == source_view.key
-                and source_view.inherit_id == target_view.inherit_id
-            ):
-                source_base_arch = source_view.with_context(lang=target_lang).arch_db or ''
-                target_view.with_context({
-                    SYNC_CONTEXT: True,
-                    'no_cow': True,
-                    'lang': target_lang,
-                }).write({'arch_db': source_base_arch})
-                target_view.invalidate_recordset(['arch_db'])
-                return _sync_view_translations(source_view, target_view, rewrite=rewrite)
             _logger.warning(
                 'Skip translated view sync %s -> %s for %s: XML term count differs (%s != %s)',
                 source_view.id, target_view.id, language_code,

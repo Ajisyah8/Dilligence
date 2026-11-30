@@ -2,6 +2,8 @@ from unittest.mock import patch
 
 from odoo.tests import TransactionCase
 
+from ..models.website_sync import _sync_view_translations
+
 
 class TestDiligenceWebsiteSync(TransactionCase):
 
@@ -38,3 +40,43 @@ class TestDiligenceWebsiteSync(TransactionCase):
             view.write({'name': 'Website sync save isolation test - saved'})
 
         self.assertEqual(view.name, 'Website sync save isolation test - saved')
+
+    def test_cambridge_schedule_view_is_never_overwritten_by_cross_site_sync(self):
+        parent = self.env['ir.ui.view'].create({
+            'name': 'Cambridge sync isolation parent',
+            'type': 'qweb',
+            'arch_db': '<t><div id="wrap"/></t>',
+        })
+        key = 'test.cambridge_schedule_sync_isolation'
+        source = self.env['ir.ui.view'].create({
+            'name': 'Cambridge sync isolation source',
+            'type': 'qweb',
+            'key': key,
+            'inherit_id': parent.id,
+            'arch_db': (
+                '<data><xpath expr="//div[@id=\'wrap\']" position="replace">'
+                '<div id="wrap"><p>Source text</p></div>'
+                '</xpath></data>'
+            ),
+        })
+        target = self.env['ir.ui.view'].create({
+            'name': 'Cambridge sync isolation target',
+            'type': 'qweb',
+            'key': key,
+            'inherit_id': parent.id,
+            'arch_db': (
+                '<data><xpath expr="//div[@id=\'wrap\']" position="replace">'
+                '<div id="wrap"><p>Target text</p><p>Saved schedule</p></div>'
+                '</xpath></data>'
+            ),
+        })
+        saved_target_arch = target.arch_db
+
+        with patch(
+            'odoo.addons.diligence_learning.models.website_sync.CAMBRIDGE_SCHEDULE_VIEW_KEYS',
+            {key},
+        ):
+            result = _sync_view_translations(source, target)
+
+        self.assertFalse(result)
+        self.assertEqual(target.arch_db, saved_target_arch)

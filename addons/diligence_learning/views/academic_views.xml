@@ -16,6 +16,7 @@
         <field name="model">slide.channel</field>
         <field name="arch" type="xml">
             <list string="Academic KPIs">
+                <field name="sequence" widget="handle"/>
                 <field name="name"/>
                 <field name="diligence_active_student_count"/>
                 <field name="diligence_new_student_count"/>

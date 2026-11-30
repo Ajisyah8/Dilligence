@@ -31,6 +31,8 @@ class DiligenceContactImportWizard(models.TransientModel):
     }
     _SEGMENTS = {
         'student': 'student',
+        'teacher': 'teacher',
+        'guru': 'teacher',
         'customer': 'customer',
         'newsletter': 'newsletter',
         'newsletter subscriber': 'newsletter',
@@ -126,7 +128,7 @@ class DiligenceContactImportWizard(models.TransientModel):
             segment = self._SEGMENTS.get(raw_segment)
             if raw_segment and not segment:
                 raise ValidationError(_(
-                    'Row %(row)s: Segment must be student, customer, newsletter, referral_non_student, affiliate, or other.',
+                    'Row %(row)s: Segment must be student, teacher, customer, newsletter, referral_non_student, affiliate, or other.',
                     row=row_number,
                 ))
             country_code = self._text(cell('country_code')).upper()
@@ -202,6 +204,10 @@ class DiligenceContactImportWizard(models.TransientModel):
             raise ValidationError(_('The uploaded file is not valid Base64 content.')) from exc
 
         prepared = self._read_rows(content)
+        if any(item['values'].get('diligence_contact_segment') == 'teacher' for item in prepared):
+            Segment = self.env['diligence.contact.segment'].sudo()
+            if not Segment.search([('code', '=', 'teacher')], limit=1):
+                Segment.create({'name': 'Teachers', 'code': 'teacher', 'sequence': 15})
         matches = [(item, self._find_existing(item)) for item in prepared]
         created = updated = skipped = 0
         Partner = self.env['res.partner'].sudo()
@@ -211,9 +217,15 @@ class DiligenceContactImportWizard(models.TransientModel):
                     skipped += 1
                     continue
                 existing.write(item['values'])
+                if item['values'].get('diligence_contact_segment') == 'teacher':
+                    existing._diligence_set_primary_contact_segment('teacher')
+                existing._diligence_ensure_referral_code()
                 updated += 1
             else:
-                Partner.create(item['values'])
+                partner = Partner.create(item['values'])
+                if item['values'].get('diligence_contact_segment') == 'teacher':
+                    partner._diligence_set_primary_contact_segment('teacher')
+                partner._diligence_ensure_referral_code()
                 created += 1
         message = _('%(created)s created, %(updated)s updated, %(skipped)s skipped.',
                      created=created, updated=updated, skipped=skipped)
@@ -258,7 +270,7 @@ class DiligenceContactImportWizard(models.TransientModel):
             'Name wajib. Email dan Phone / WhatsApp dipakai untuk mendeteksi duplikat.',
             'Jika email atau nomor cocok dengan kontak yang sudah ada, pilihan Update akan mengisi kolom yang tidak kosong; Skip akan melewatinya.',
             'Country Code memakai kode ISO, contoh ID. Language Code contoh id_ID, en_US, zh_CN; boleh dikosongkan.',
-            'Diligence Segment: student, customer, newsletter, referral_non_student, affiliate, other.',
+            'Diligence Segment: student, teacher, customer, newsletter, referral_non_student, affiliate, other.',
             'Newsletter Opt-In hanya isi TRUE jika kontak sudah memberi persetujuan menerima newsletter; selain itu isi FALSE atau kosong.',
             'Import memvalidasi seluruh baris terlebih dahulu. Jika ada kesalahan, tidak ada kontak yang diimpor.',
             'Simpan sebagai .xlsx dan unggah melalui Contacts > Import Contacts from Excel.',

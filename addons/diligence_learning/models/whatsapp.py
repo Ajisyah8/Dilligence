@@ -5,6 +5,7 @@ import requests
 
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
+from odoo.addons.auth_signup.models.res_partner import SignupError
 
 _logger = logging.getLogger(__name__)
 
@@ -302,16 +303,64 @@ class ResUsers(models.Model):
     _inherit = 'res.users'
 
     @api.model
+    def _diligence_find_teacher_contact_for_signup(self, values, normalized_phone):
+        """Reuse a matching imported teacher contact for a self-service account."""
+        Partner = self.env['res.partner'].sudo()
+        teacher_domain = [
+            '|',
+            ('diligence_contact_segment_ids.code', '=', 'teacher'),
+            ('diligence_contact_segment', '=', 'teacher'),
+        ]
+        email = (values.get('email') or values.get('login') or '').strip()
+        email_matches = Partner.search(
+            teacher_domain + [('email', '=ilike', email)], limit=2,
+        ) if email else Partner
+        phone_matches = Partner
+        if normalized_phone:
+            candidates = Partner.search([
+                ('phone', 'ilike', normalized_phone[-8:]),
+            ], limit=100)
+            phone_matches = candidates.filtered(
+                lambda partner: (
+                    partner.diligence_contact_segment == 'teacher'
+                    or 'teacher' in partner.diligence_contact_segment_ids.mapped('code')
+                ) and self.env['diligence.whatsapp.service'].sudo().normalize_number(partner.phone)
+                == normalized_phone
+            )
+
+        if len(email_matches) > 1 or len(phone_matches) > 1:
+            raise SignupError(_(
+                'More than one teacher contact matches this email or WhatsApp number. '
+                'Please contact the academy before creating an account.'
+            ))
+        if email_matches and phone_matches and email_matches != phone_matches:
+            raise SignupError(_(
+                'This email and WhatsApp number belong to different teacher contacts. '
+                'Please contact the academy before creating an account.'
+            ))
+        teacher = email_matches or phone_matches
+        if teacher and teacher.user_ids:
+            raise SignupError(_(
+                'A teacher contact already has an account. Please sign in or reset its password.'
+            ))
+        return teacher
+
+    @api.model
     def signup(self, values, token=None):
         phone = (values.get('phone') or '').strip()
+        service = self.env['diligence.whatsapp.service'].sudo()
+        normalized_phone = service.normalize_number(phone)
+        if not token and not values.get('partner_id'):
+            teacher = self._diligence_find_teacher_contact_for_signup(values, normalized_phone)
+            if teacher:
+                values['partner_id'] = teacher.id
+                values['name'] = teacher.name
         result = super().signup(values, token)
         login = result[0] if result else values.get('login')
         user = self.sudo().search([('login', '=', login)], limit=1)
         if not user or not user.partner_id:
             return result
         partner = user.partner_id.sudo()
-        service = self.env['diligence.whatsapp.service'].sudo()
-        normalized_phone = service.normalize_number(phone)
         partner.write({
             'phone': normalized_phone or phone,
             'diligence_whatsapp_signup_status': 'skipped' if not normalized_phone else 'pending',
@@ -323,15 +372,22 @@ class ResUsers(models.Model):
         default_other_segment = self.env['diligence.contact.segment'].sudo().search([
             ('code', '=', 'other'),
         ], limit=1)
-        segment_commands = []
-        if default_other_segment and default_other_segment in partner.diligence_contact_segment_ids:
-            segment_commands.append((3, default_other_segment.id))
-        if student_segment:
-            segment_commands.append((4, student_segment.id))
-        partner.sudo().with_context(diligence_syncing_segments=True).write({
-            'diligence_contact_segment': 'student',
-            'diligence_contact_segment_ids': segment_commands,
-        })
+        is_teacher = (
+            partner.diligence_contact_segment == 'teacher'
+            or 'teacher' in partner.diligence_contact_segment_ids.mapped('code')
+        )
+        if is_teacher:
+            partner._diligence_set_primary_contact_segment('teacher')
+        else:
+            segment_commands = []
+            if default_other_segment and default_other_segment in partner.diligence_contact_segment_ids:
+                segment_commands.append((3, default_other_segment.id))
+            if student_segment:
+                segment_commands.append((4, student_segment.id))
+            partner.sudo().with_context(diligence_syncing_segments=True).write({
+                'diligence_contact_segment': 'student',
+                'diligence_contact_segment_ids': segment_commands,
+            })
         if not normalized_phone:
             return result
         params = self.env['ir.config_parameter'].sudo()

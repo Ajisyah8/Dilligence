@@ -41,7 +41,7 @@ COPY docker/entrypoint.sh /usr/local/bin/odoo-entrypoint
 
 RUN useradd --system --home-dir /var/lib/odoo --create-home --shell /usr/sbin/nologin odoo \
     && mkdir -p /var/lib/odoo /mnt/extra-addons /mnt/enterprise \
-    && chown -R odoo:odoo /opt/odoo /etc/odoo /var/lib/odoo /mnt/extra-addons /mnt/enterprise \
+    && chown -R odoo:odoo /etc/odoo /var/lib/odoo /mnt/extra-addons /mnt/enterprise \
     && chmod 0755 /usr/local/bin/odoo-entrypoint
 
 USER odoo
